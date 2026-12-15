@@ -11,7 +11,6 @@ function extractDkpId(url) {
   return null;
 }
 
-/** Persian/English slug after dkp-123/ in Digikala URL → search query */
 function slugFromDigikalaUrl(url) {
   if (!url) return null;
   try {
@@ -139,8 +138,52 @@ function priceFromChart(chart) {
   return best;
 }
 
-function featuresFromSearchItem(it) {
+function featuresFromTitle(title) {
   const features = {};
+  if (!title) return features;
+  const t = String(title);
+
+  const inch = t.match(/(\d{2,3})\s*(?:اینچ|inch|")/i);
+  if (inch) features['اندازه صفحه'] = inch[1] + ' اینچ';
+
+  if (/کیو ال ای دی|QLED/i.test(t)) features['فناوری صفحه'] = 'QLED';
+  else if (/اولد|OLED/i.test(t)) features['فناوری صفحه'] = 'OLED';
+  else if (/مینی\s*لد|Mini\s*LED/i.test(t)) features['فناوری صفحه'] = 'Mini LED';
+  else if (/ال ای دی|LED/i.test(t)) features['فناوری صفحه'] = 'LED';
+
+  if (/هوشمند|Smart/i.test(t)) features['هوشمند'] = 'بله';
+  if (/4K|فورکی|UHD/i.test(t)) features['رزولوشن'] = '4K UHD';
+  else if (/8K/i.test(t)) features['رزولوشن'] = '8K';
+  else if (/Full\s*HD|فول\s*اچ/i.test(t)) features['رزولوشن'] = 'Full HD';
+
+  if (/بلوتوث|Bluetooth/i.test(t)) features['بلوتوث'] = 'دارد';
+  if (/وای\s*فای|Wi-?Fi|WiFi/i.test(t)) features['وای‌فای'] = 'دارد';
+
+  const modelMatch = t.match(/(?:مدل\s+)([A-Za-z0-9][A-Za-z0-9\-]{3,})/i)
+    || t.match(/\b([A-Z]{1,4}\d{2,}[A-Z0-9]*)\b/);
+  if (modelMatch) features['مدل'] = modelMatch[1];
+
+  const brandHints = [
+    ['سامسونگ', 'سامسونگ'], ['Samsung', 'سامسونگ'],
+    ['ال جی', 'ال‌جی'], ['LG', 'ال‌جی'],
+    ['اسنوا', 'اسنوا'], ['Snowa', 'اسنوا'],
+    ['دوو', 'دوو'], ['Daewoo', 'دوو'],
+    ['جی پلاس', 'جی‌پلاس'], ['GPlus', 'جی‌پلاس'], ['G Plus', 'جی‌پلاس'],
+    ['ایکس ویژن', 'ایکس‌ویژن'], ['X.Vision', 'ایکس‌ویژن'],
+    ['تی سی ال', 'تی‌سی‌ال'], ['TCL', 'تی‌سی‌ال']
+  ];
+  for (let i = 0; i < brandHints.length; i++) {
+    if (t.indexOf(brandHints[i][0]) >= 0 || new RegExp(brandHints[i][0], 'i').test(t)) {
+      features['برند (از عنوان)'] = brandHints[i][1];
+      break;
+    }
+  }
+
+  return features;
+}
+
+function featuresFromSearchItem(it) {
+  const features = featuresFromTitle(it.title || '');
   if (it.rating_stars != null) {
     features['امتیاز'] = it.rating_count
       ? (it.rating_stars + ' از ۵ (' + it.rating_count + ' نظر)')
@@ -152,11 +195,12 @@ function featuresFromSearchItem(it) {
   if (Array.isArray(it.badges) && it.badges.length) {
     features['برچسب'] = it.badges.join('، ');
   }
-  const title = it.title || '';
-  const modelMatch = title.match(/(?:مدل\s+)?([A-Z0-9][A-Z0-9\-]{3,})\s*$/i)
-    || title.match(/\b([A-Z]{1,3}\d{2,}[A-Z0-9]*)\b/);
-  if (modelMatch) features['مدل'] = modelMatch[1];
   return features;
+}
+
+function guessBrandFromTitle(title) {
+  const f = featuresFromTitle(title);
+  return f['برند (از عنوان)'] || '';
 }
 
 async function findProductViaSearch(id, hintName, url) {
@@ -200,14 +244,14 @@ async function findProductViaSearch(id, hintName, url) {
         if (!id || Number(items[0].id) === Number(id)) hit = items[0];
       }
 
-      if (hit && hit.price_toman) {
+      if (hit && (hit.price_toman || hit.title)) {
         return {
           id: hit.id || id,
-          price_toman: hit.price_toman,
+          price_toman: hit.price_toman || 0,
           title: hit.title || '',
           url: hit.url || (id ? ('https://www.digikala.com/product/dkp-' + id + '/') : ''),
           image: hit.image || '',
-          brand: hit.brand || '',
+          brand: hit.brand || guessBrandFromTitle(hit.title || ''),
           features: featuresFromSearchItem(hit),
           source: 'search_digikala'
         };
@@ -221,7 +265,7 @@ async function findProductViaSearch(id, hintName, url) {
 
 function mapDigikalaToProduct(d, type) {
   type = type || 'competitor';
-  const features = d.features || {};
+  const features = Object.assign({}, d.features || {});
   if (Array.isArray(d.specs)) {
     d.specs.forEach(function (group) {
       (group.attributes || []).forEach(function (attr) {
@@ -238,10 +282,14 @@ function mapDigikalaToProduct(d, type) {
   if (d.seller && d.seller.name) features['فروشنده'] = d.seller.name;
   else if (typeof d.seller === 'string') features['فروشنده'] = d.seller;
 
+  if (Object.keys(features).length < 2 && (d.title || d.name)) {
+    Object.assign(features, featuresFromTitle(d.title || d.name));
+  }
+
   return {
     id: 'dkp-' + (d.id || ''),
     name: d.title || d.name || '',
-    brand: d.brand || '',
+    brand: d.brand || guessBrandFromTitle(d.title || d.name || '') || '',
     category: d.category || '',
     price: d.price_toman || 0,
     image: d.image || '',
@@ -259,46 +307,56 @@ async function fetchDigikalaPriceOnly(urlOrId, hintName) {
     throw new Error('آیدی محصول (dkp-...) در لینک پیدا نشد');
   }
 
+  let price = null;
+  let source = null;
+
   if (id) {
     try {
       const chart = await mcpCall('product_price_chart', { id: id }, 0);
-      const price = priceFromChart(chart);
-      if (price != null) {
-        return {
-          id: id,
-          price_toman: price,
-          url: 'https://www.digikala.com/product/dkp-' + id + '/',
-          features: {},
-          source: 'product_price_chart'
-        };
-      }
+      price = priceFromChart(chart);
+      if (price != null) source = 'product_price_chart';
     } catch (e) {
       console.warn('price_chart failed', e && e.message);
     }
 
-    try {
-      const details = await mcpCall('product_details', {
-        id: id, include_specs: false, include_comments: 0
-      }, 0);
-      if (details && details.price_toman) {
-        return {
-          id: id,
-          price_toman: details.price_toman,
-          title: details.title || '',
-          url: details.url || ('https://www.digikala.com/product/dkp-' + id + '/'),
-          image: details.image || '',
-          brand: details.brand || '',
-          features: {},
-          source: 'product_details'
-        };
+    if (price == null) {
+      try {
+        const details = await mcpCall('product_details', {
+          id: id, include_specs: false, include_comments: 0
+        }, 0);
+        if (details && details.price_toman) {
+          price = details.price_toman;
+          source = 'product_details';
+        }
+      } catch (e) {
+        console.warn('product_details failed', e && e.message);
       }
-    } catch (e) {
-      console.warn('product_details failed', e && e.message);
     }
   }
 
-  const fromSearch = await findProductViaSearch(id, hintName, url);
-  if (fromSearch) return fromSearch;
+  const fromSearch = await findProductViaSearch(id, hintName || slugFromDigikalaUrl(url), url);
+  if (fromSearch) {
+    return {
+      id: fromSearch.id || id,
+      price_toman: price != null ? price : fromSearch.price_toman,
+      title: fromSearch.title,
+      url: fromSearch.url,
+      image: fromSearch.image,
+      brand: fromSearch.brand,
+      features: fromSearch.features || {},
+      source: price != null ? (source + '+search') : fromSearch.source
+    };
+  }
+
+  if (price != null) {
+    return {
+      id: id,
+      price_toman: price,
+      url: 'https://www.digikala.com/product/dkp-' + id + '/',
+      features: featuresFromTitle(slugFromDigikalaUrl(url) || ''),
+      source: source
+    };
+  }
 
   throw new Error(friendlyDigikalaError('HTTP 403'));
 }
@@ -307,6 +365,9 @@ async function fetchDigikalaProduct(urlOrId, hintName) {
   const id = typeof urlOrId === 'number' ? urlOrId : extractDkpId(urlOrId);
   const url = typeof urlOrId === 'string' ? urlOrId : '';
   if (!id) throw new Error('آیدی محصول (dkp-...) در لینک پیدا نشد');
+
+  const slug = slugFromDigikalaUrl(url) || '';
+  const hint = hintName || slug;
 
   try {
     const details = await mcpCall('product_details', {
@@ -319,25 +380,51 @@ async function fetchDigikalaProduct(urlOrId, hintName) {
       partial: false
     };
   } catch (err) {
-    console.warn('product_details blocked, using search fallback', err && err.message);
+    console.warn('product_details blocked, enriching via search', err && err.message);
   }
 
-  const info = await fetchDigikalaPriceOnly(url || id, hintName || slugFromDigikalaUrl(url));
+  let searchInfo = null;
+  try {
+    searchInfo = await findProductViaSearch(id, hint, url);
+  } catch (e) {
+    console.warn(e);
+  }
+
+  let price = searchInfo && searchInfo.price_toman;
+  if (price == null) {
+    try {
+      const chart = await mcpCall('product_price_chart', { id: id }, 0);
+      price = priceFromChart(chart);
+    } catch (e) {}
+  }
+
+  const title = (searchInfo && searchInfo.title) || slug || '';
+  const features = Object.assign(
+    {},
+    featuresFromTitle(title),
+    (searchInfo && searchInfo.features) || {}
+  );
+
+  if (!title && price == null) {
+    throw new Error(friendlyDigikalaError('HTTP 403'));
+  }
+
   const raw = {
-    id: info.id || id,
-    price_toman: info.price_toman,
-    title: info.title || '',
-    image: info.image || '',
-    brand: info.brand || '',
-    url: info.url || ('https://www.digikala.com/product/dkp-' + id + '/'),
-    features: info.features || {},
-    _source: info.source
+    id: (searchInfo && searchInfo.id) || id,
+    price_toman: price || 0,
+    title: title,
+    image: (searchInfo && searchInfo.image) || '',
+    brand: (searchInfo && searchInfo.brand) || guessBrandFromTitle(title),
+    url: (searchInfo && searchInfo.url) || ('https://www.digikala.com/product/dkp-' + id + '/'),
+    features: features,
+    _source: (searchInfo && searchInfo.source) || 'partial'
   };
+
   return {
     raw: raw,
     product: mapDigikalaToProduct(raw),
-    source: info.source || 'search_digikala',
+    source: raw._source,
     partial: true,
-    notice: 'مشخصات کامل از دیجی‌کالا در دسترس نبود؛ قیمت و اطلاعات پایه از جستجو گرفته شد.'
+    notice: 'مشخصات فنی کامل موقتاً از دیجی‌کالا در دسترس نیست؛ نام، قیمت و ویژگی‌های استخراج‌شده از عنوان پر شد. بقیه را دستی کامل کنید.'
   };
 }
